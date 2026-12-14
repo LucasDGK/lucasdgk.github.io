@@ -36,6 +36,13 @@
 const LEAGUE_ID = 53413;                                  // FTV Helios (2026/27)
 const BASE = 'https://fantasy.premierleague.com/api';
 
+// League members left off the dashboard entirely: no standings row, no chart
+// line, no GW or transfers entry. Matched by entry ID, which stays the same when
+// a manager renames their team.
+const EXCLUDED_ENTRIES = new Set([
+  10972592,                                               // Havyn Nguyen
+]);
+
 // Display order for the "chips left" badges.
 const CHIP_ORDER = ['wildcard', 'freehit', 'bboost', '3xc'];
 
@@ -178,6 +185,29 @@ function chipsRemaining(chipsUsed, currentGw, chipDefs) {
   }
 
   return remaining;
+}
+
+/**
+ * Drop excluded entries and close the rank gaps they leave.
+ *
+ * The API ranks over the full league, so each remaining rank (and last_rank)
+ * moves up by the number of excluded entries strictly ahead of it. Ties keep
+ * sharing a rank, and a last_rank of 0 (no previous GW) stays 0.
+ */
+function withoutExcluded(entries) {
+  const excluded = entries.filter(e => EXCLUDED_ENTRIES.has(e.entry));
+  if (excluded.length === 0) return entries;
+
+  const ahead = (key, value) =>
+    excluded.filter(x => x[key] > 0 && x[key] < value).length;
+
+  return entries
+    .filter(e => !EXCLUDED_ENTRIES.has(e.entry))
+    .map(e => ({
+      ...e,
+      rank: e.rank - ahead('rank', e.rank),
+      last_rank: e.last_rank > 0 ? e.last_rank - ahead('last_rank', e.last_rank) : 0,
+    }));
 }
 
 /** Assign gw_rank in place, with tied scores sharing a rank. */
@@ -325,6 +355,9 @@ async function buildPayload(env) {
         event_total: 0,
       }));
   }
+
+  // Filter before the per-entry fetches so excluded managers cost no requests.
+  entries = withoutExcluded(entries);
 
   const perEntry = await mapLimit(entries, CONCURRENCY, async entry => {
     const eid = entry.entry;
